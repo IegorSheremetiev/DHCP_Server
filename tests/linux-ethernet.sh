@@ -2,7 +2,13 @@
 # Run from the repository root. All interfaces and DHCP traffic live inside
 # two temporary Linux network namespaces, including when the caller is root.
 set -euo pipefail
-unshare --user --map-root-user --net --pid --fork --mount-proc bash -euo pipefail <<'LAB'
+# A root caller already has namespace privileges and may need its existing UID
+# mapping to traverse the checkout (e.g. a runner's private home directory).
+user_namespace=()
+if (( EUID != 0 )); then
+    user_namespace=(--user --map-root-user)
+fi
+unshare "${user_namespace[@]}" --net --pid --fork --mount-proc bash -euo pipefail <<'LAB'
 work=$(mktemp -d)
 cleanup() {
     local status=$?
