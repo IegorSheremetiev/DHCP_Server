@@ -4,12 +4,19 @@ import argparse
 import logging
 import re
 import socket
-import struct
 import sys
 import time
+from contextlib import ExitStack
+from functools import partial
 from ipaddress import IPv4Address, IPv4Interface
 
+from . import darwin_capture
 from .protocol import Config, Server
+
+if sys.platform == "win32":
+    from . import windows_adapter as adapter
+else:
+    from . import posix_adapter as adapter
 
 LOG = logging.getLogger("quickdhcp")
 
@@ -24,10 +31,10 @@ def parse_config(argv: list[str] | None = None) -> Config:
     parser = argparse.ArgumentParser(
         prog="quickdhcp",
         description="Lease one IPv4 address to a PC on an isolated Ethernet link.",
-        epilog="Use one active IPv4 adapter. Stop the server with Ctrl+C.",
+        epilog="Only the adapter owning --server serves DHCP. Stop with Ctrl+C.",
     )
     parser.add_argument("--server", required=True, type=IPv4Interface, metavar="IP/PREFIX",
-                        help="static IPv4 address and prefix of the service adapter")
+                        help="local IPv4/prefix selecting the only adapter to serve")
     parser.add_argument("--address", required=True, type=IPv4Address, metavar="IP",
                         help="IPv4 address to offer the target PC")
     parser.add_argument("--mac", type=ethernet_mac, metavar="MAC",
@@ -42,46 +49,41 @@ def parse_config(argv: list[str] | None = None) -> Config:
         parser.error(str(exc))
 
 
-def send_reply(sock: socket.socket, payload: bytes, destination: tuple[str, int],
-               source: IPv4Address) -> None:
-    if sys.platform in ("linux", "darwin"):
-        # Linux and Darwin share the in_pktinfo layout. Older Python versions
-        # omit the socket constant even when the OS supports the control message.
-        pktinfo = getattr(socket, "IP_PKTINFO", 8 if sys.platform == "linux" else 26)
-        info = struct.pack("=I4s4x", 0, source.packed)
-        sock.sendmsg([payload], [(socket.IPPROTO_IP, pktinfo, info)], 0, destination)
-    else:
-        sock.sendto(payload, destination)
+def receive_client(sock: socket.socket) -> bytes | None:
+    data, peer = sock.recvfrom(65535)
+    return data if peer[1] == 68 else None
 
 
 def serve(config: Config) -> None:
-    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
-        try:
-            probe.bind((str(config.server.ip), 0))
-        except OSError as exc:
-            raise OSError(f"cannot use {config.server.ip} locally; assign it to the "
-                          f"commissioning adapter first ({exc})") from exc
-
+    index, name = adapter.resolve(config.server.ip)
     server = Server(config)
-    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock, ExitStack() as inputs:
+        adapter.scope(sock, index, name)
         if hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
             sock.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
         sock.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
         try:
-            sock.bind(("", 67))
+            sock.bind((str(config.server.ip) if sys.platform == "darwin" else "", 67))
         except OSError as exc:
             raise OSError(f"cannot bind UDP/67; check privileges and existing DHCP "
                           f"services ({exc})") from exc
         sock.settimeout(1)  # Let the Windows console handle Ctrl+C while idle.
-        LOG.info("Listening on UDP/67, server %s, offering %s for %s seconds to %s",
-                 config.server, config.address, config.lease_seconds,
+        if sys.platform == "darwin":
+            read = inputs.enter_context(darwin_capture.receiver(name, config.server))
+            if socket.if_nametoindex(name) != index:
+                raise OSError(f"adapter {name} changed while opening DHCP input")
+        else:
+            read = partial(receive_client, sock)
+
+        LOG.info("Listening on UDP/67 on %s (index %d), server %s, offering %s for %s seconds to %s",
+                 name, index, config.server, config.address, config.lease_seconds,
                  config.mac.hex(":") if config.mac else "the first eligible PC")
         while True:
             try:
-                data, peer = sock.recvfrom(65535)
+                data = read()
             except (socket.timeout, ConnectionResetError):
                 continue
-            if peer[1] != 68:
+            if data is None:
                 continue
             was_declined = server.declined
             reply = server.handle(data, time.monotonic())
@@ -89,7 +91,7 @@ def serve(config: Config) -> None:
                 LOG.warning("Client declined %s. Check for an address conflict before "
                             "restarting the server.", config.address)
             if reply is not None:
-                send_reply(sock, reply.payload, (reply.destination, 68), config.server.ip)
+                adapter.send(sock, reply.payload, (reply.destination, 68), config.server.ip, index)
                 LOG.info("%s %s for %s", reply.kind, config.address, reply.mac.hex(":"))
 
 

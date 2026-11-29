@@ -15,20 +15,32 @@ python -m quickdhcp  UDP 67  <----------------------------->   UDP 68
 python -m quickdhcp --server 192.168.50.1/24 --address 192.168.50.10
 ```
 
-Use a direct cable or an isolated switch containing only these two endpoints. The laptop must have only the commissioning link active for IPv4 networking. A wildcard socket can receive broadcasts on other interfaces, and broadcast delivery depends on the host's interfaces. A Wi-Fi adapter, VPN, bridge or virtual NIC can therefore change both who receives an offer and where the server hears requests. A MAC filter selects a client inside a DHCP packet and supplies no interface isolation.
+Use a direct cable or an isolated switch containing only these two endpoints. The operator selects its Ethernet adapter by supplying the local IPv4 address on that link. Startup requires a unique match and reports the adapter name and index. Other IPv4 interfaces may stay up. A MAC filter can further restrict which client is eligible on the commissioning segment. Restart QuickDHCP if you remove, recreate or reconfigure the selected interface during a session.
 
 ## Components
 
 | Responsibility | Inputs and outputs |
 | --- | --- |
 | CLI and configuration | Parse the server address/prefix, fixed lease address, optional target MAC and lease duration. Validate before listening. |
-| UDP transport | Check that the configured server IPv4 can be bound locally. Open an IPv4 datagram socket on wildcard port 67 with broadcast enabled. Receive client datagrams from port 68 and send replies from the same socket to port 68. |
+| Adapter and transport | Resolve the local IPv4 to one OS interface. Establish ingress and egress restrictions before serving. Accept client requests from port 68 and send from port 67 to port 68. A setup failure closes the socket and exits. |
 | Wire codec | Decode the Ethernet BOOTP header, DHCP magic cookie and length-delimited options. Build a BOOTREPLY carrying the client's transaction ID and Ethernet hardware address. |
 | Lease policy | Process one event at a time against one in-memory offer or binding. The event's monotonic time determines expiry. Decisions produce a reply and its destination, a silent state transition, or no action. |
 
 The OS provides Ethernet encapsulation and UDP delivery. The bootstrap path broadcasts to `255.255.255.255:68` while the client's address is unconfigured. A portable UDP socket cannot direct an Ethernet unicast to the hardware address in `chaddr` before ARP works, so the server uses the broadcast fallback even if the client clears the broadcast flag. An ACK for a known client renewing or rebinding its lease goes to its populated `ciaddr:68`. [RFC 2131 §4.1](https://www.rfc-editor.org/rfc/rfc2131.html#section-4.1)
 
-Linux and macOS attach the configured source IPv4 to each outgoing message using `IP_PKTINFO`. On a gatewayless Linux link, a plain wildcard-socket broadcast can fail with `ENETUNREACH`. The Linux integration test exercises this topology. Winsock sends a limited broadcast on the active IPv4 interfaces using `SO_BROADCAST`. [Linux IP_PKTINFO](https://man7.org/linux/man-pages/man2/IP_PKTINFO.2const.html), [Darwin socket ABI](https://github.com/apple-oss-distributions/xnu/blob/main/bsd/netinet/in.h) and [Winsock sendto](https://learn.microsoft.com/en-us/windows/win32/api/winsock/nf-winsock-sendto)
+### Interface isolation
+
+Clients initially broadcast from `0.0.0.0:68` to `255.255.255.255:67`. Selecting an interface by local address therefore requires an interface-level receive restriction. DHCP client fields never determine which interface a reply uses.
+
+| Host | Request input | Reply output |
+| --- | --- | --- |
+| Linux | A route-netlink address dump maps the local IPv4 to its interface index, including secondary addresses. `SO_BINDTODEVICE` restricts the UDP socket before the wildcard port bind. | The same device-bound socket sends from the server port with the selected source address and interface in `IP_PKTINFO`. |
+| Windows | IP Helper enumerates local unicast addresses. Winsock enables `IP_IFLIST`, adds exactly the selected interface and verifies the list before binding UDP/67. | `WSASendMsg` supplies the selected source address and interface index in `IN_PKTINFO` for both broadcast and unicast. |
+| macOS | `getifaddrs` identifies the adapter. The system libpcap opens a non-promiscuous, inbound-only BPF handle on that Ethernet device. A filter selects IPv4 DHCP requests addressed to the server or its broadcast destinations. | A UDP socket bound to the server IPv4 and port 67 uses `IP_BOUND_IF` for interface scope and selects the source address for each reply. |
+
+On macOS, Ethernet capture provides device-specific delivery of broadcasts. The reader accepts unfragmented Ethernet/IPv4/UDP requests and validates lengths and checksums. Capture takes place at the link layer, before the host's UDP input firewall. The service requires BPF device permissions and an interface that presents Ethernet frames. Use an isolated commissioning segment even when other adapters are active. [Apple BPF backend](https://github.com/apple-oss-distributions/libpcap/blob/main/libpcap/pcap-bpf.c) and [XNU broadcast delivery](https://github.com/apple-oss-distributions/xnu/blob/main/bsd/netinet/udp_usrreq.c)
+
+Platform API references include [Linux socket options](https://man7.org/linux/man-pages/man7/socket.7.html), [Darwin IPv4 socket options](https://github.com/apple-oss-distributions/xnu/blob/main/bsd/netinet/in.h), [Winsock interface lists](https://learn.microsoft.com/en-us/windows/win32/winsock/ipproto-ip-socket-options) and [Winsock IN_PKTINFO](https://learn.microsoft.com/en-us/windows/win32/api/ws2ipdef/ns-ws2ipdef-in_pktinfo).
 
 ## Lease policy
 

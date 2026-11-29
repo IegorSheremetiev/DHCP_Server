@@ -97,12 +97,18 @@ class WindowsNativeAdapterTests(unittest.TestCase):
                 windows_adapter.send(listener, b"reply", client.getsockname(), loopback, index)
                 self.assertEqual(client.recvfrom(64), (b"reply", (str(loopback), port)))
 
-    def test_ingress_drops_loopback_when_interface_list_is_empty(self):
+    def test_other_adapter_listener_drops_loopback_traffic(self):
+        loopback = IPv4Address("127.0.0.1")
+        loop_index, _ = windows_adapter.resolve(loopback)
+        others = [(index, name) for _, index, name in windows_adapter._local_ipv4_addresses()
+                  if index and index != loop_index]
+        if not others:
+            self.skipTest("needs a second IPv4 adapter")
         with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as listener:
-            listener.setsockopt(socket.IPPROTO_IP, windows_adapter._IP_IFLIST, 1)
+            windows_adapter.scope(listener, *others[0])
             listener.bind(("", 0))
             listener.settimeout(0.25)
             with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as client:
-                client.sendto(b"request", ("127.0.0.1", listener.getsockname()[1]))
+                client.sendto(b"request", (str(loopback), listener.getsockname()[1]))
                 with self.assertRaises(socket.timeout):
                     listener.recvfrom(64)
