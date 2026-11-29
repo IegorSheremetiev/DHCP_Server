@@ -206,6 +206,11 @@ def main():
         foreign, other = feth_pair(cleanup)
         ifconfig(selected, "inet", str(SERVER.ip), "netmask", str(SERVER.netmask))
         ifconfig(foreign, "inet", "198.51.100.1", "netmask", "255.255.255.0")
+        # Bare feth devices configured with ifconfig are outside configd. Mirror
+        # the per-interface /32 broadcast route it installs for an Ethernet
+        # network service, without touching the runner's unscoped routes.
+        subprocess.run(["/sbin/route", "-n", "add", "-host", "255.255.255.255",
+                        "-interface", selected, "-ifscope", selected], check=True, timeout=5)
         lib = guarded_library({selected, target, foreign, other})
         inject, target_frames = cleanup.enter_context(link(lib, target))
         foreign_inject, other_frames = cleanup.enter_context(link(lib, other))

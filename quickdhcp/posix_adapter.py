@@ -199,6 +199,13 @@ def send(sock: socket.socket, payload: bytes, destination: tuple[str, int],
     # XNU ignores ipi_spec_dst when ipi_ifindex is set. The socket already
     # carries IP_BOUND_IF, so use that scope with an explicit source address.
     info = _PKTINFO.pack(0 if sys.platform == "darwin" else index, source.packed)
-    sent = sock.sendmsg([payload], [(socket.IPPROTO_IP, _pktinfo_option(), info)], 0, destination)
+    try:
+        sent = sock.sendmsg([payload], [(socket.IPPROTO_IP, _pktinfo_option(), info)], 0, destination)
+    except OSError as exc:
+        if (sys.platform == "darwin" and destination[0] == "255.255.255.255"
+                and exc.errno in (errno.ENETUNREACH, errno.EHOSTUNREACH)):
+            raise OSError(f"no broadcast route on interface {index}; configure its IPv4 "
+                          "address through the macOS Ethernet network service") from exc
+        raise
     if sent != len(payload):
         raise OSError(errno.EIO, "incomplete UDP send")

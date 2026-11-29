@@ -34,6 +34,7 @@ The default lease is **600 seconds**. To target a known device, append `--mac 02
 | Cannot scope the DHCP socket or open DHCP input | Check the reported adapter, platform support and process privileges. The server exits if it cannot restrict service to that adapter. |
 | Cannot bind UDP/67 | Check privileges and whether another DHCP service, Internet Sharing or a hotspot already owns the port. |
 | Listening, but no OFFER or ACK | Check link status, IPv4 DHCP on the target, the optional MAC filter and the isolated adapter. Verify that the service adapter's firewall permits incoming UDP/67 and outgoing UDP/68. A target trying an old cached lease may take time to restart discovery. |
+| macOS reports no broadcast route | Set the manual IPv4 address in the Ethernet network service in System Settings. Alongside the subnet route, macOS installs a per-interface route to `255.255.255.255`. |
 | ACK, but login fails | Verify the address reported by the target, its local firewall and management service, and the service computer's route to the target. An ACK confirms the server sent a reply. A successful management connection confirms reachability. |
 | Client declined the address | Resolve the address conflict or choose another free address, then restart. A matching DECLINE suspends all offers for the rest of the run. |
 

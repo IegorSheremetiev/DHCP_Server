@@ -23,13 +23,17 @@ Requirements are Python 3, Bash, util-linux (`unshare`, `nsenter`), iproute2, GN
 
 The test launches the production CLI on UDP/67 with static `192.168.50.1/24`. The competing adapter carries the default route. Stock BusyBox sends a DISCOVER on that foreign link first. A packet monitor confirms it arrived and checks the link for any DHCP server traffic throughout the test. Stock BusyBox obtains a lease over Ethernet. Its event hook applies the IPv4 address and mask received on the wire and checks the server identifier and lease length. The test fetches a page by TCP at the leased address, verifies the server log and exercises Ctrl+C shutdown. Startup checks also exercise a missing local address and an address assigned to both adapters. Namespace teardown removes all virtual endpoints.
 
+## macOS Ethernet integration
+
+On macOS, run `sudo -n "$(command -v python3)" -m tests.macos-ethernet` from the checkout. The test creates two temporary pairs of native `feth` interfaces. Peer observations verify that the receiver accepts valid DHCP broadcasts on the selected link and ignores requests on the foreign one. The selected peer must see a UDP/67 limited broadcast to port 68 while the foreign peer sees none. For the synthetic service link, the test adds the same interface-scoped broadcast host route that the macOS network service normally installs. It removes the disposable interfaces at exit. [Apple network service route setup](https://github.com/apple-oss-distributions/configd/blob/main/Plugins/IPMonitor/ip_plugin.c#L2773-L2784)
+
 ## Results
 
 | Environment | Evidence | Result |
 | --- | --- | --- |
-| Debian 13, Python 3.13.5 | Portable suite | See current CI results below |
+| Debian 13, Python 3.13.5 | Portable suite | 37 passed, 2 Windows-native tests skipped |
 | Linux 6.12.118, BusyBox udhcpc 1.37.0 | Isolated virtual Ethernet with real UDP ports 67 and 68 | Foreign DISCOVER observed, zero DHCP replies on the foreign link, selected client acquired `192.168.50.10/24` for 300 seconds, TCP request succeeded |
-| GitHub-hosted Linux, Windows and macOS | Portable suite, native loopback UDP and CLI help. Linux additionally runs the two-link BusyBox integration. | See the [test workflow runs](https://github.com/IegorSheremetiev/DHCP_Server/actions/workflows/test.yml) for the revision under test. |
+| GitHub-hosted Linux, Windows and macOS | Portable suite, native loopback UDP and CLI help. The Linux and macOS jobs additionally run the respective two-link Ethernet checks. | See the [test workflow runs](https://github.com/IegorSheremetiev/DHCP_Server/actions/workflows/test.yml) for the revision under test. |
 | Physical Ethernet, target login and permanent configuration | Field procedure below | Pending operator validation |
 
 ## Physical acceptance (A8 and A9)
